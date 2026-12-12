@@ -1,0 +1,50 @@
+name: League of Friends 97.40.43 signed release
+on:
+  push:
+    branches: [launch-97.40.43]
+    paths: ['delta/stable.json']
+permissions:
+  contents: write
+concurrency: lof-stable-97-40-43
+jobs:
+  publish:
+    if: github.repository == 'nivush420/LeagueOfFriends-Updates' && github.actor == 'nivush420'
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rebuild signed player packs and verify every compressed block
+        run: |
+          set -euo pipefail
+          mkdir -p prior upload
+          gh release download v97.40.42 -R "$GITHUB_REPOSITORY" -D prior
+          python3 rebuild.py 9ceea359e548eaa25e681e0518881e5572fa8c5eb45ed36fa089912d581cc16a 89c915f57109459bc5df3ed551ec58b4e01052db4d98486f2ad1b6d58520875b
+          cp prior/Install-LeagueOfFriends.zip upload/
+          cp delta/stable.json upload/
+          (cd upload && sha256sum --check ../checksums.txt)
+          test "$(find upload -type f | wc -l)" = 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Create draft and publish only after verifying all 18 GitHub digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v97.40.42
+          gh release create v97.40.43 -R "$GITHUB_REPOSITORY" --target b19b3043d96a1a15dc5614035697517981482766 --draft --title 'League of Friends 97.40.43' --notes-file patch-notes.md
+          gh release upload v97.40.43 -R "$GITHUB_REPOSITORY" upload/*
+          api="$(gh release view v97.40.43 -R "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)"
+          gh api "$api" > draft.json
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          r=json.load(open("draft.json"))
+          assert r['draft'] and not r['prerelease'] and r['tag_name']=='v97.40.43' and len(r['assets'])==18
+          assert {a['name']:(a['digest'],a['size']) for a in r['assets']}=={p.name:('sha256:'+hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),p.stat().st_size) for p in pathlib.Path('upload').iterdir()}
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v97.40.42
+          gh release edit v97.40.43 -R "$GITHUB_REPOSITORY" --draft=false --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v97.40.43
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/stable.json" -o public.json
+          cmp public.json delta/stable.json
